@@ -131,7 +131,11 @@ class File:
         if os.path.exists(filepath):
             count = 1
             while True:
-                filepath = os.path.join(dest, self.filename.replace(".", f"({count})."))
+                if "." in self.filename:
+                    filename = self.filename.replace(".", f"({count}).")
+                else:
+                    filename = f"{self.filename}({count})"
+                filepath = os.path.join(dest, filename)
                 if not os.path.exists(filepath):
                     break
                 count += 1
