@@ -49,27 +49,71 @@ except socket.gaierror:
     sys.exit(1)
 
 
-class filesView(View):
+class CourseSelectView(View):
+    """Share a paged Discord course picker between the two menus."""
+
+    COURSES_PER_PAGE = 25
 
     def __init__(self):
-        self.timeout = None
         super().__init__()
-        myoptions = []
-        self.discussionData = []
-        self.currentPage = 1
         connector = sqlite3.connect(config.SQLITE_DB_PATH)
-        cursor = connector.cursor()
-        data = cursor.execute("SELECT Fullname, courseID FROM Courses").fetchall()
-        connector.close()
-        self.totalPages = 0
-        for courseName, courseID in data:
-            courseName = textClipper(courseName, 100)
-            myoptions.append(nextcord.SelectOption(label=courseName, value=str(courseID)))
+        try:
+            rows = connector.execute(
+                "SELECT Fullname, courseID FROM Courses ORDER BY courseID"
+            ).fetchall()
+        finally:
+            connector.close()
+        self.courseOptions = [
+            nextcord.SelectOption(label=textClipper(name, 100), value=str(course_id))
+            for name, course_id in rows
+        ]
+        self.coursePage = 0
+        self.coursePageCount = math.ceil(len(self.courseOptions) / self.COURSES_PER_PAGE)
+        self.courseSelect = Select(placeholder="Choose a course", row=0)
+        self.add_item(self.courseSelect)
+        if self.coursePageCount > 1:
+            self.previousCourseButton = Button(label="Previous courses", row=1)
+            self.nextCourseButton = Button(label="Next courses", row=1)
+            self.previousCourseButton.callback = self.previousCourses
+            self.nextCourseButton.callback = self.nextCourses
+            self.add_item(self.previousCourseButton)
+            self.add_item(self.nextCourseButton)
+        self.updateCoursePage()
 
-        # Discord allows us to send up to 25 options, so we must limit them to 25 and warn user
-        courseSelect = Select(placeholder="Choose a course", min_values=1, max_values=1, options=myoptions[:25])
-        warn_user = True if len(myoptions) > 25 else False
+    def updateCoursePage(self):
+        offset = self.coursePage * self.COURSES_PER_PAGE
+        self.courseSelect.options = self.courseOptions[offset:offset + self.COURSES_PER_PAGE]
+        if self.coursePageCount > 1:
+            self.courseSelect.placeholder = (
+                f"Choose a course ({self.coursePage + 1}/{self.coursePageCount})"
+            )
+            self.previousCourseButton.disabled = self.coursePage == 0
+            self.nextCourseButton.disabled = self.coursePage == self.coursePageCount - 1
+
+    async def previousCourses(self, interaction: nextcord.Interaction):
+        await self.changeCoursePage(interaction, -1)
+
+    async def nextCourses(self, interaction: nextcord.Interaction):
+        await self.changeCoursePage(interaction, 1)
+
+    async def changeCoursePage(self, interaction: nextcord.Interaction, offset: int):
+        page = self.coursePage + offset
+        if 0 <= page < self.coursePageCount:
+            self.coursePage = page
+            self.updateCoursePage()
+            await interaction.response.edit_message(view=self)
+        else:
+            await interaction.response.defer()
+
+
+class filesView(CourseSelectView):
+
+    def __init__(self):
+        super().__init__()
+        self.currentPage = 1
+        self.totalPages = 0
         self.fileData: list[str]
+        courseSelect = self.courseSelect
 
         async def selectCallback(interaction: nextcord.Interaction):  
             appLogger.dc_print(f"User {interaction.user} selected course with ID {courseSelect.values[0]} in the Files menu")        
@@ -77,18 +121,17 @@ class filesView(View):
             cursor= connector.cursor()
             self.fileData = cursor.execute("SELECT Filename,ID,URL,Size FROM Files WHERE courseID=?", (int(courseSelect.values[0]),)).fetchall()
             connector.close()
+            self.currentPage = 1
             self.totalPages = int(math.ceil(len(self.fileData)/float(config.FILES_PER_PAGE)))
             embed = nextcord.Embed(color=config.FILE_EMBED_COLOR, title=f"**Page {self.currentPage}/{self.totalPages}**")
             for row in self.fileData[:config.FILES_PER_PAGE]:
                 embed.add_field(name=row[0],value=f"{filesizeConversion(row[3])} | [Download]({row[2].replace('webservice/', '')})")
             appLogger.dc_print(f"Responding with {self.totalPages} pages!")
-            message = "Warning! You are registered to more than 25 courses. You can select from max 25 courses" if warn_user else ""
-            await interaction.response.edit_message(content=message, embed=embed, view=self)
+            await interaction.response.edit_message(content=None, embed=embed, view=self)
 
         courseSelect.callback = selectCallback
-        self.add_item(courseSelect)
     
-    @button(emoji="◀️", style=nextcord.ButtonStyle.blurple)
+    @button(emoji="◀️", style=nextcord.ButtonStyle.blurple, row=2)
     async def leftCallback(self, button: Button, interaction: nextcord.Interaction):
         appLogger.dc_print(f"User {interaction.user} requested prev page in Files")
         if self.currentPage > 1:
@@ -104,7 +147,7 @@ class filesView(View):
         else:
             return
 
-    @button(emoji="▶️", style=nextcord.ButtonStyle.blurple)
+    @button(emoji="▶️", style=nextcord.ButtonStyle.blurple, row=2)
     async def rightCallback(self, button: Button, interaction: nextcord.Interaction):
         appLogger.dc_print(f"User {interaction.user} requested next page in Files")
         if self.currentPage < self.totalPages:
@@ -120,26 +163,14 @@ class filesView(View):
         else:
             return
 
-class discussionsView(View):
+class discussionsView(CourseSelectView):
 
     def __init__(self):
-        self.timeout = None
         super().__init__()
-        myoptions = []
         self.discussionData = []
         self.currentPage = 1
-        connector = sqlite3.connect(config.SQLITE_DB_PATH)
-        cursor = connector.cursor()
-        data = cursor.execute("SELECT Fullname, courseID FROM Courses").fetchall()
-        connector.close()
         self.totalPages = 0
-        for courseName, courseID in data:
-            courseName = textClipper(courseName, 100)
-            myoptions.append(nextcord.SelectOption(label=courseName, value=str(courseID)))
-
-        # Discord allows us to send up to 25 options, so we must limit them to 25 and warn user
-        courseSelect = Select(placeholder="Choose a course", min_values=1, max_values=1, options=myoptions[:25])
-        warn_user = True if len(myoptions) > 25 else False
+        courseSelect = self.courseSelect
 
         async def selectCallback(interaction: nextcord.Interaction):
             appLogger.dc_print(f"User {interaction.user} selected course with ID {courseSelect.values[0]} in the Discussions menu")
@@ -147,18 +178,17 @@ class discussionsView(View):
             cursor = connector.cursor()
             self.discussionData = cursor.execute("SELECT Name,ID,URL FROM Discussions WHERE courseID=?", (int(courseSelect.values[0]),)).fetchall()
             connector.close()
+            self.currentPage = 1
             self.totalPages = int(math.ceil(len(self.discussionData)/float(config.DISCUSSIONS_PER_PAGE)))
             embed = nextcord.Embed(color=config.DISCUSSION_EMBED_COLOR, title=f"**Page {self.currentPage}/{self.totalPages}**")
             for row in self.discussionData[:config.DISCUSSIONS_PER_PAGE]:
                 embed.add_field(name=row[0],value=f"[Link]({row[2]})")
             appLogger.dc_print(f"Responding with {self.totalPages} pages!")
-            message = "Warning! You are registered to more than 25 courses. You can select from max 25 courses" if warn_user else ""
-            await interaction.response.edit_message(content=message, embed=embed, view=self)
+            await interaction.response.edit_message(content=None, embed=embed, view=self)
 
         courseSelect.callback = selectCallback
-        self.add_item(courseSelect)
     
-    @button(emoji="◀️", style=nextcord.ButtonStyle.blurple)
+    @button(emoji="◀️", style=nextcord.ButtonStyle.blurple, row=2)
     async def leftCallback(self, button: Button, interaction: nextcord.Interaction):
         appLogger.dc_print(f"User {interaction.user} requested prev page in Discussions")
         if self.currentPage > 1:
@@ -174,7 +204,7 @@ class discussionsView(View):
         else:
             return
 
-    @button(emoji="▶️", style=nextcord.ButtonStyle.blurple)
+    @button(emoji="▶️", style=nextcord.ButtonStyle.blurple, row=2)
     async def rightCallback(self, button: Button, interaction: nextcord.Interaction):
         appLogger.dc_print(f"User {interaction.user} requested next page in Discussions")
         if self.currentPage < self.totalPages:
